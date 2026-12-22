@@ -32,6 +32,7 @@ class MailboxReceiver {
   Event poll();
 
   void clearMail();            // "mail collected"
+  void restore(const MailState &state);   // continue after a restart; call before begin()
   MailState state();           // snapshot, safe to call from another task
 
  private:

@@ -30,6 +30,9 @@ class MailTracker {
   // "Mail collected" – keeps the counter and the last signal / battery readings.
   void clearMail();
 
+  // Continues from a state saved before a restart.
+  void restore(const MailState &state) { state_ = state; }
+
   const MailState &state() const { return state_; }
 
  private:

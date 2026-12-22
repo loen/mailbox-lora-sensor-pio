@@ -135,6 +135,8 @@ The whole exchange is tested in CI over a simulated channel that loses and corru
 - [docs/protocol.md](docs/protocol.md): packet format, the ACK/retry exchange with sequence
   diagrams, duplicate filtering, the sender's sleep and heartbeat schedule, and known
   limitations.
+- [docs/provisioning.md](docs/provisioning.md): setting the receiver up over Bluetooth LE and
+  the REST API, for anyone writing a client.
 
 ## Repository layout
 
@@ -146,6 +148,8 @@ The whole exchange is tested in CI over a simulated channel that loses and corru
   format, LoRa settings, battery curve, the sender (`MailboxSender`: retries, ACK wait,
   wake-up and sleep schedule) and the receiver (`MailboxReceiver`: ACKs, mail state). They
   reach the hardware only through the interfaces in `mailbox_hal.h`.
+- `lib/mailbox_config`: the receiver's settings, also free of Arduino dependencies: validation,
+  JSON formats, the setup session, switching Wi-Fi networks and the button gestures.
 - `lib/mailbox_arduino`: those interfaces implemented with RadioLib and Arduino.
 - `lib/heltec_v2`: the board's pin assignment.
 - `test/native`: tests run on a computer. They cover unit tests of `lib/mailbox_core`, and
@@ -154,8 +158,19 @@ The whole exchange is tested in CI over a simulated channel that loses and corru
 
 ## Setup
 
-Copy `include/arduino_secrets.h.example` to `include/arduino_secrets.h` and fill in the Wi-Fi
-and MQTT credentials. Only the receiver uses them.
+The receiver has no settings compiled in. On the first start it goes into setup mode and shows
+its name and a 6-digit code; the mobile app (a separate project) then sends it the Wi-Fi and
+MQTT settings over Bluetooth LE. Later they can be changed from the app over the local network.
+
+| PRG button | Action |
+|---|---|
+| short press | mail collected (or just wakes the display); in setup mode: leave without changes |
+| hold 5 s, release | setup mode |
+| hold 10 s, release | erase all settings |
+
+To use the receiver without the app, copy `include/arduino_secrets.h.example` to
+`include/arduino_secrets.h`, fill in the credentials and flash the `receiver_dev` build. It
+stores them on the first start and prints the REST API token on the serial port.
 
 ## Build and upload
 
@@ -163,6 +178,7 @@ and MQTT credentials. Only the receiver uses them.
 pio test -e native               # unit + integration tests (no board needed)
 pio run                          # build both firmwares
 pio run -e receiver -t upload    # flash the receiver
+pio run -e receiver_dev -t upload   # receiver with settings from arduino_secrets.h
 pio run -e sender -t upload      # flash the sender
 pio device monitor
 ```

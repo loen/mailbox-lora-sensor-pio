@@ -67,6 +67,12 @@ void MailboxReceiver::clearMail() {
   stateMutex_.unlock();
 }
 
+void MailboxReceiver::restore(const MailState &state) {
+  stateMutex_.lock();
+  tracker_.restore(state);
+  stateMutex_.unlock();
+}
+
 MailState MailboxReceiver::state() {
   stateMutex_.lock();
   MailState copy = tracker_.state();

@@ -25,8 +25,8 @@ jobs:
       - name: Unit tests
         run: pio test -e native
 
-      - name: Build both firmwares
+      - name: Build the firmwares
         run: |
-          # the real secrets file is not in the repository
+          # only receiver_dev uses it; the real secrets file is not in the repository
           cp include/arduino_secrets.h.example include/arduino_secrets.h
-          pio run
+          pio run -e receiver -e sender -e receiver_dev

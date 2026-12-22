@@ -180,6 +180,18 @@ void test_new_open_after_clear_raises_mail_again() {
   TEST_ASSERT_EQUAL_UINT32(2, t.state().count);
 }
 
+void test_restored_state_continues_counting() {
+  MailState saved;
+  saved.mail = true;
+  saved.count = 18;
+  saved.batteryMv = 4100;
+  MailTracker t;
+  t.restore(saved);
+  TEST_ASSERT_TRUE(t.state().mail);
+  TEST_ASSERT_TRUE(t.onMessage(open(1), -90, 5, 1000));
+  TEST_ASSERT_EQUAL_UINT32(19, t.state().count);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_initial_state);
@@ -200,5 +212,6 @@ int main() {
   RUN_TEST(test_zero_battery_keeps_last_reading);
   RUN_TEST(test_clear_mail_keeps_everything_else);
   RUN_TEST(test_new_open_after_clear_raises_mail_again);
+  RUN_TEST(test_restored_state_continues_counting);
   return UNITY_END();
 }

@@ -1,0 +1,2 @@
+# Here and not in the main .gitignore, which PlatformIO's VS Code integration overwrites.
+arduino_secrets.h
