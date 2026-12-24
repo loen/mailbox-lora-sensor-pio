@@ -185,3 +185,7 @@ pio device monitor
 
 Always pass `-e` when uploading. Without it, PlatformIO flashes both firmwares to the same
 board.
+
+Pushing a tag such as `v0.1.0` makes GitHub Actions test and build the receiver firmware and upload
+it to the update server ([release.yml](.github/workflows/release.yml)). Receivers do not download
+updates yet.
