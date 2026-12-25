@@ -150,6 +150,8 @@ The whole exchange is tested in CI over a simulated channel that loses and corru
   reach the hardware only through the interfaces in `mailbox_hal.h`.
 - `lib/mailbox_config`: the receiver's settings, also free of Arduino dependencies: validation,
   JSON formats, the setup session, switching Wi-Fi networks and the button gestures.
+- `lib/mailbox_update`: firmware version numbers and the rules for the manifest on the update
+  server, also free of Arduino dependencies.
 - `lib/mailbox_arduino`: those interfaces implemented with RadioLib and Arduino.
 - `lib/heltec_v2`: the board's pin assignment.
 - `test/native`: tests run on a computer. They cover unit tests of `lib/mailbox_core`, and
@@ -187,5 +189,7 @@ Always pass `-e` when uploading. Without it, PlatformIO flashes both firmwares t
 board.
 
 Pushing a tag such as `v0.1.0` makes GitHub Actions test and build the receiver firmware and upload
-it to the update server ([release.yml](.github/workflows/release.yml)). Receivers do not download
-updates yet.
+it to the update server ([release.yml](.github/workflows/release.yml)). The version is shown in the
+top right corner of the display, `dev` for a build made by hand. The receiver checks the signed
+manifest on the server once after start and reports a newer version on the serial port, but does not
+install it yet.

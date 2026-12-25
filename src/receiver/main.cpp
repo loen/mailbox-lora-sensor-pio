@@ -21,6 +21,7 @@
 #include "network.h"
 #include "setup_mode.h"
 #include "time_format.h"
+#include "updater.h"
 
 #ifdef MAILBOX_DEV_DEFAULTS
 #include "arduino_secrets.h"   // see arduino_secrets.h.example
@@ -136,9 +137,14 @@ void drawMail() {
   if (s.hasPacket) {
     display.drawString(0, 50, "RSSI " + String(s.rssi) + "  SNR " + String(s.snr, 1));
   }
+  // Top right corner: the sender's battery and this board's firmware version
+  const String installed = updater::installedVersion();
+  const String version = installed.isEmpty() ? String("dev") : "v" + installed;
+  display.setTextAlignment(TEXT_ALIGN_RIGHT);
+  display.drawString(128, 3, version);
   if (s.batteryMv > 0) {
-    display.setTextAlignment(TEXT_ALIGN_RIGHT);
-    display.drawString(128, 3, String(batteryPercent(s.batteryMv)) + "%");
+    display.drawString(128 - display.getStringWidth(version) - 6, 3,
+                       String(batteryPercent(s.batteryMv)) + "%");
   }
 }
 
@@ -261,6 +267,7 @@ void startNetwork(bool setupRequested) {
   } else {
     btMemRelease(BT_MODE_BTDM);               // Bluetooth is only used in setup mode
     network::begin(receiver, config);
+    updater::begin();
   }
 }
 

@@ -25,7 +25,7 @@ jobs:
     steps:
       - name: Check the version
         run: |
-          n='(0|[1-9][0-9]{0,4})'
+          n='(0|[1-9][0-9]{0,3})'
           [[ "$GITHUB_REF_NAME" =~ ^v$n\.$n\.$n$ ]] || {
             echo "::error::The tag must look like v1.2.3"; exit 1; }
 
@@ -44,7 +44,7 @@ jobs:
         run: pio test -e native
 
       - name: Build the receiver
-        run: pio run -e receiver
+        run: FIRMWARE_VERSION="${GITHUB_REF_NAME#v}" pio run -e receiver
 
       - name: Write the manifest
         run: |
