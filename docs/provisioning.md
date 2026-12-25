@@ -140,7 +140,45 @@ of the token could point the receiver at their own broker and collect the stored
   connecting; after 30 s without a connection it returns to the old one. Follow `wifi.change`
   in the status: `pending`, then `ok` or `reverted`. MQTT settings from the same request are
   saved right away.
-- `409`: another Wi-Fi change is in progress.
+- `409`: another Wi-Fi change is in progress (field `wifi`), or Wi-Fi settings were sent during a
+  firmware update (field `update`).
+
+### `GET /api/v1/update`
+
+```json
+{
+  "version": 1, "installed": "1.1.0",
+  "state": "downloading", "target": "1.2.0", "automatic": false, "percent": 42,
+  "last_result": {"id": 3, "target": "1.2.0", "result": "failed", "error": "download_failed", "automatic": false}
+}
+```
+
+- `installed` is empty in a build made by hand, without a release number.
+- `state`: `idle`, `checking` (the signed manifest), `downloading`, `verifying`. `target` and
+  `automatic` are absent when idle, `percent` is present only when downloading.
+- `last_result` is absent before the first result and survives a restart. A new result has a
+  different `id`. `error`: `server_unreachable`, `manifest_invalid`, `signature_invalid`,
+  `target_changed` (the server now has another version), `download_failed`, `checksum_mismatch`,
+  `flash_failed`, `image_invalid`, `interrupted` (reset or power cut).
+
+An answer can take a few seconds during a download.
+
+### `POST /api/v1/update`
+
+```json
+{"version": 1, "target": "1.2.0"}
+```
+
+Orders an update to the version that the user has confirmed. The receiver finds the file itself, on
+the server built into its firmware, and checks the signature.
+
+**The new firmware is only downloaded and checked so far, not started.** The state then returns to
+`idle` without a new result.
+
+- `202`: accepted, the body is that of `GET`.
+- `400`: `target` is missing, malformed or not above `installed`. `not_allowed` in a build without a
+  release number.
+- `409`: an update (field `update`) or a Wi-Fi change (field `wifi`) is in progress.
 
 ## Errors
 

@@ -266,8 +266,8 @@ void startNetwork(bool setupRequested) {
     setup_mode::begin(config);
   } else {
     btMemRelease(BT_MODE_BTDM);               // Bluetooth is only used in setup mode
+    updater::begin();                         // before the REST API, which uses it
     network::begin(receiver, config);
-    updater::begin();
   }
 }
 

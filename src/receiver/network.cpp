@@ -10,6 +10,7 @@
 #include "config_store.h"
 #include "mqtt_link.h"
 #include "rest_api.h"
+#include "updater.h"
 #include "wifi_change.h"
 
 using namespace mailbox;
@@ -92,6 +93,12 @@ class Backend : public RestBackend {
     }
     return true;
   }
+
+  std::string installedVersion() override { return updater::installedVersion(); }
+
+  UpdateStatus updateStatus() override { return updater::status(); }
+
+  bool startUpdate(const std::string &target) override { return updater::start(target); }
 
   bool wifiSwitchPending = false;
 };

@@ -17,6 +17,7 @@ namespace {
 const char kNamespace[] = "mailbox";
 const char kKey[] = "config";       // one JSON document, so an update is all or nothing
 const char kMailKey[] = "mail";     // counter * 2 + mail flag, one value for the same reason
+const char kUpdateKey[] = "update";
 }  // namespace
 
 bool load(DeviceConfig &out) {
@@ -62,6 +63,21 @@ bool loadMail(MailState &out) {
   out.count = (uint32_t) (value / 2);
   out.mail = value % 2 != 0;
   return true;
+}
+
+void saveUpdate(const std::string &json) {
+  Preferences prefs;
+  if (!prefs.begin(kNamespace, false)) return;
+  prefs.putString(kUpdateKey, json.c_str());
+  prefs.end();
+}
+
+std::string loadUpdate() {
+  Preferences prefs;
+  if (!prefs.begin(kNamespace, true)) return "";
+  const String json = prefs.isKey(kUpdateKey) ? prefs.getString(kUpdateKey, "") : String();
+  prefs.end();
+  return json.c_str();
 }
 
 std::string newApiToken() {

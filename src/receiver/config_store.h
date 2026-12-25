@@ -16,6 +16,10 @@ void factoryReset();
 void saveMail(const mailbox::MailState &state);
 bool loadMail(mailbox::MailState &out);        // false when nothing is stored
 
+// Result and progress of firmware updates, see update_status.h. Empty when nothing is stored.
+void saveUpdate(const std::string &json);
+std::string loadUpdate();
+
 // Random secret for the REST API. The radio must be on: it feeds the random generator.
 std::string newApiToken();
 
