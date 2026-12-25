@@ -154,14 +154,16 @@ of the token could point the receiver at their own broker and collect the stored
 ```
 
 - `installed` is empty in a build made by hand, without a release number.
-- `state`: `idle`, `checking` (the signed manifest), `downloading`, `verifying`. `target` and
-  `automatic` are absent when idle, `percent` is present only when downloading.
+- `state`: `idle`, `checking` (the signed manifest), `downloading`, `verifying`, `waiting_restart`,
+  `confirming` (the new version runs on trial). `target` and `automatic` are absent when idle,
+  `percent` is present only when downloading.
 - `last_result` is absent before the first result and survives a restart. A new result has a
-  different `id`. `error`: `server_unreachable`, `manifest_invalid`, `signature_invalid`,
+  different `id`. `result` is `installed`, or `failed` with an `error`: `server_unreachable`, `manifest_invalid`, `signature_invalid`,
   `target_changed` (the server now has another version), `download_failed`, `checksum_mismatch`,
-  `flash_failed`, `image_invalid`, `interrupted` (reset or power cut).
+  `flash_failed`, `image_invalid`, `interrupted` (reset or power cut before
+  the new version was started), `rolled_back` (it did not work, the previous one is running again).
 
-An answer can take a few seconds during a download.
+An answer can take a few seconds during a download, and there is none during the restart.
 
 ### `POST /api/v1/update`
 
@@ -172,8 +174,16 @@ An answer can take a few seconds during a download.
 Orders an update to the version that the user has confirmed. The receiver finds the file itself, on
 the server built into its firmware, and checks the signature.
 
-**The new firmware is only downloaded and checked so far, not started.** The state then returns to
-`idle` without a new result.
+1. The file is downloaded into the app slot that is not in use and checked. LoRa, MQTT and this API
+   keep working.
+2. The receiver restarts into the new version, at the earliest 20 s after the last `MAILBOX_OPEN`,
+   so that a message the sender may still repeat is neither lost nor counted twice. The mail state is
+   kept.
+3. The new version is on trial. It is confirmed when it has read the settings, started the radio, run
+   for 60 s and connected to Wi-Fi.
+4. Any restart before that returns to the previous version: a crash, a hanging program, a power cut,
+   or the receiver's own decision after 10 minutes without Wi-Fi. Holding PRG for setup or for erasing
+   the settings confirms the version instead.
 
 - `202`: accepted, the body is that of `GET`.
 - `400`: `target` is missing, malformed or not above `installed`. `not_allowed` in a build without a

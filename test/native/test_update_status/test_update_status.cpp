@@ -25,10 +25,35 @@ void assertRefused(const char *code, const char *field, const char *json,
   TEST_ASSERT_EQUAL_STRING("untouched", target.c_str());
 }
 
-UpdateStatus stored(const UpdateStatus &s, bool &interrupted) {
+UpdateStatus stored(const UpdateStatus &s) {
   UpdateStatus out;
-  TEST_ASSERT_TRUE(updateFromStorage(updateToStorage(s), 500, out, interrupted));
+  TEST_ASSERT_TRUE(updateFromStorage(updateToStorage(s), out));
   return out;
+}
+
+// An update to 1.2.0 that was stored when the new version was about to be started.
+UpdateStatus restartingTo120() {
+  UpdateStatus s;
+  s.start("1.2.0");
+  s.state = UpdateState::WaitingRestart;
+  s.restarting = true;
+  return stored(s);
+}
+
+StartedImage image(const char *version, bool onTrial, bool otherRejected) {
+  StartedImage i;
+  i.version = version;
+  i.onTrial = onTrial;
+  i.otherRejected = otherRejected;
+  return i;
+}
+
+void assertResult(const char *error, const UpdateStatus &s) {
+  TEST_ASSERT_FALSE(s.inProgress());
+  TEST_ASSERT_FALSE(s.restarting);
+  TEST_ASSERT_EQUAL_UINT32(500, s.resultId);
+  TEST_ASSERT_EQUAL_STRING("1.2.0", s.resultTarget.c_str());
+  TEST_ASSERT_EQUAL_STRING(error, s.resultError.c_str());
 }
 
 }  // namespace
@@ -55,8 +80,15 @@ void test_progress() {
   s.state = UpdateState::Verifying;
   assertJson("{\"version\":1,\"installed\":\"1.1.0\",\"state\":\"verifying\","
              "\"target\":\"1.2.0\",\"automatic\":false}", s);
-  s.finish();
-  assertJson("{\"version\":1,\"installed\":\"1.1.0\",\"state\":\"idle\"}", s);
+  s.state = UpdateState::WaitingRestart;
+  assertJson("{\"version\":1,\"installed\":\"1.1.0\",\"state\":\"waiting_restart\","
+             "\"target\":\"1.2.0\",\"automatic\":false}", s);
+  s.state = UpdateState::Confirming;
+  assertJson("{\"version\":1,\"installed\":\"1.1.0\",\"state\":\"confirming\","
+             "\"target\":\"1.2.0\",\"automatic\":false}", s);
+  s.succeed(7);
+  assertJson("{\"version\":1,\"installed\":\"1.1.0\",\"state\":\"idle\",\"last_result\":{\"id\":7,"
+             "\"target\":\"1.2.0\",\"result\":\"installed\",\"automatic\":false}}", s);
 }
 
 void test_failure_is_reported_until_the_next_one() {
@@ -108,38 +140,67 @@ void test_development_build_is_never_updated() {
 }
 
 void test_storage_keeps_the_result() {
-  bool interrupted = true;
   UpdateStatus s;
-  TEST_ASSERT_EQUAL_UINT32(0, stored(s, interrupted).resultId);
-  TEST_ASSERT_FALSE(interrupted);
-
+  TEST_ASSERT_EQUAL_UINT32(0, stored(s).resultId);
   s.start("1.2.0");
   s.fail("image_invalid", UINT32_MAX);
-  assertJson(updateToJson(s, "1.1.0").c_str(), stored(s, interrupted));
-  TEST_ASSERT_FALSE(interrupted);
+  assertJson(updateToJson(s, "1.1.0").c_str(), stored(s));
+  s = stored(s);
+  TEST_ASSERT_FALSE(resumeUpdate(s, image("1.1.0", false, true), 500));
+  TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, s.resultId);
 }
 
 void test_interrupted_update() {
-  bool interrupted = false;
   UpdateStatus s;
   s.start("1.2.0");
-  UpdateStatus after = stored(s, interrupted);
-  TEST_ASSERT_TRUE(interrupted);
-  TEST_ASSERT_FALSE(after.inProgress());
-  TEST_ASSERT_EQUAL_UINT32(500, after.resultId);
-  TEST_ASSERT_EQUAL_STRING("1.2.0", after.resultTarget.c_str());
-  TEST_ASSERT_EQUAL_STRING("interrupted", after.resultError.c_str());
+  s = stored(s);
+  // the slot may still be marked because of an earlier update
+  TEST_ASSERT_TRUE(resumeUpdate(s, image("1.1.0", false, true), 500));
+  assertResult("interrupted", s);
 
-  after = stored(after, interrupted);           // reported once, not after every restart
-  TEST_ASSERT_FALSE(interrupted);
-  TEST_ASSERT_EQUAL_UINT32(500, after.resultId);
+  s = stored(s);                                // reported once, not after every restart
+  TEST_ASSERT_FALSE(resumeUpdate(s, image("1.1.0", false, true), 9));
+  assertResult("interrupted", s);
+}
+
+void test_reset_just_before_the_new_version_was_chosen() {
+  UpdateStatus s = restartingTo120();
+  TEST_ASSERT_TRUE(resumeUpdate(s, image("1.1.0", false, false), 500));
+  assertResult("interrupted", s);
+}
+
+void test_new_version_on_trial() {
+  UpdateStatus s = restartingTo120();
+  TEST_ASSERT_FALSE(resumeUpdate(s, image("1.2.0", true, false), 500));
+  TEST_ASSERT_TRUE(s.state == UpdateState::Confirming);
+  TEST_ASSERT_EQUAL_STRING("1.2.0", s.target.c_str());
+  s.succeed(500);
+  assertResult("", s);
+}
+
+void test_trial_without_a_stored_update() {
+  UpdateStatus s;
+  TEST_ASSERT_FALSE(resumeUpdate(s, image("1.2.0", true, false), 500));
+  TEST_ASSERT_TRUE(s.inProgress());
+  TEST_ASSERT_EQUAL_STRING("1.2.0", s.target.c_str());
+}
+
+void test_old_version_is_back() {
+  UpdateStatus s = restartingTo120();
+  TEST_ASSERT_TRUE(resumeUpdate(s, image("1.1.0", false, true), 500));
+  assertResult("rolled_back", s);
+}
+
+void test_reset_between_confirming_and_storing_it() {
+  UpdateStatus s = restartingTo120();
+  TEST_ASSERT_TRUE(resumeUpdate(s, image("1.2.0", false, false), 500));
+  assertResult("", s);
 }
 
 void test_unreadable_storage() {
   UpdateStatus s;
-  bool interrupted;
-  TEST_ASSERT_FALSE(updateFromStorage("", 1, s, interrupted));
-  TEST_ASSERT_FALSE(updateFromStorage("{\"target\":", 1, s, interrupted));
+  TEST_ASSERT_FALSE(updateFromStorage("", s));
+  TEST_ASSERT_FALSE(updateFromStorage("{\"target\":", s));
 }
 
 int main() {
@@ -153,6 +214,11 @@ int main() {
   RUN_TEST(test_development_build_is_never_updated);
   RUN_TEST(test_storage_keeps_the_result);
   RUN_TEST(test_interrupted_update);
+  RUN_TEST(test_reset_just_before_the_new_version_was_chosen);
+  RUN_TEST(test_new_version_on_trial);
+  RUN_TEST(test_trial_without_a_stored_update);
+  RUN_TEST(test_old_version_is_back);
+  RUN_TEST(test_reset_between_confirming_and_storing_it);
   RUN_TEST(test_unreadable_storage);
   return UNITY_END();
 }

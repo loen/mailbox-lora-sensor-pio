@@ -21,6 +21,7 @@
 #include "network.h"
 #include "setup_mode.h"
 #include "time_format.h"
+#include "update_trial.h"
 #include "updater.h"
 
 #ifdef MAILBOX_DEV_DEFAULTS
@@ -52,6 +53,8 @@ SSD1306Wire display(0x3c, OLED_SDA, OLED_SCL);
 bool setupMode = false;                 // decided once, at start
 bool haveConfig = false;
 ButtonGesture button;
+UpdateTrial trial;                      // of a new firmware version
+RadioQuiet radioQuiet;
 
 unsigned long mailTime = 0;
 bool mailTimeKnown = false;             // false for mail from before a reset or a power cut
@@ -67,6 +70,7 @@ void configureLoRa() {
     display.clear();
     display.drawString(0, 0, "Radio init failed: " + String(st));
     display.display();
+    if (updater::onTrial()) esp_restart();    // back to the previous version
     for (;;) delay(1000);
   }
 }
@@ -112,6 +116,16 @@ void drawScreen() {
   display.display();
 }
 
+String updateLine(const UpdateStatus &update) {
+  const String line = ("Update " + update.target + ": ").c_str();
+  switch (update.state) {
+    case UpdateState::Downloading: return line + update.percent() + " %";
+    case UpdateState::WaitingRestart: return line + "restarting";
+    case UpdateState::Confirming: return line + "testing";
+    default: return line + "checking";
+  }
+}
+
 void drawMail() {
   MailState s = receiver.state();
 
@@ -134,7 +148,10 @@ void drawMail() {
   link.sinceStartMs = millis();
   const String net = formatLinkStatus(link).c_str();
   display.drawString(0, 36, "Opens: " + String(s.count) + "  " + net);
-  if (s.hasPacket) {
+  const UpdateStatus update = updater::status();
+  if (update.inProgress()) {
+    display.drawString(0, 50, updateLine(update));
+  } else if (s.hasPacket) {
     display.drawString(0, 50, "RSSI " + String(s.rssi) + "  SNR " + String(s.snr, 1));
   }
   // Top right corner: the sender's battery and this board's firmware version
@@ -174,6 +191,7 @@ void clearMail() {
 void handleRadio() {
   switch (receiver.poll()) {
     case MailboxReceiver::Event::NewMail:
+      radioQuiet.onMailboxOpen(millis());
       mailTime = millis();
       mailTimeKnown = true;
       config_store::saveMail(receiver.state());
@@ -183,6 +201,8 @@ void handleRadio() {
       break;
 
     case MailboxReceiver::Event::Duplicate:
+      radioQuiet.onMailboxOpen(millis());
+      [[fallthrough]];
     case MailboxReceiver::Event::BatteryReport:
       network::requestPublish();              // signal / battery readings changed
       drawScreen();
@@ -202,6 +222,31 @@ void restart(bool intoSetup) {
   state.mailTimeKnown = mailTimeKnown;
   state.setupRequested = intoSetup;
   restartWith(state);
+}
+
+void endTrial() {
+  trial.stop();
+  disableLoopWDT();
+  updater::confirm();
+}
+
+void handleUpdate() {
+  if (updater::restartPending() && radioQuiet.mayRestart(millis()) && updater::startNewVersion()) {
+    restart(false);
+  }
+  switch (trial.poll(haveConfig, network::wifiOk(), millis())) {
+    case UpdateTrial::Step::Confirm:
+      endTrial();
+      break;
+    case UpdateTrial::Step::GoBack:           // any restart does that, see update_trial.h
+      if (radioQuiet.mayRestart(millis())) {
+        Serial.println("Update: this version does not work, going back");
+        restart(false);
+      }
+      break;
+    case UpdateTrial::Step::None:
+      break;
+  }
 }
 
 void handleButton() {
@@ -228,12 +273,15 @@ void handleButton() {
       }
       break;
 
+    // The user changes the settings, so do not take the version away from them
     case ButtonGesture::Action::Setup:
+      if (trial.active()) endTrial();
       restart(true);
       break;
 
     case ButtonGesture::Action::FactoryReset:
       Serial.println("Factory reset");
+      if (trial.active()) endTrial();
       config_store::factoryReset();
       restart(true);
       break;
@@ -273,6 +321,7 @@ void startNetwork(bool setupRequested) {
 
 void setup() {
   Serial.begin(115200);
+  updater::init();
   pinMode(LED_PIN, OUTPUT);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
 
@@ -303,6 +352,11 @@ void setup() {
 
   Serial.println("Receiver ready, waiting for the mailbox to open...");
   receiver.begin();
+
+  if (updater::onTrial()) {
+    trial.start(millis());
+    enableLoopWDT();                          // a hanging loop() restarts the board after 5 s
+  }
 }
 
 void loop() {
@@ -310,6 +364,7 @@ void loop() {
 
   if (network::takeResetRequest()) clearMail();   // RESET from Home Assistant
   handleButton();
+  handleUpdate();
   if (setupMode && setup_mode::finished()) restart(false);
 
   if (screenOn && millis() - screenOnSince >= SCREEN_TIMEOUT_MS) {

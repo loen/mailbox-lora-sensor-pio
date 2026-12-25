@@ -15,6 +15,8 @@ const char *stateName(UpdateState state) {
     case UpdateState::Checking: return "checking";
     case UpdateState::Downloading: return "downloading";
     case UpdateState::Verifying: return "verifying";
+    case UpdateState::WaitingRestart: return "waiting_restart";
+    case UpdateState::Confirming: return "confirming";
     case UpdateState::Idle: break;
   }
   return "idle";
@@ -32,20 +34,22 @@ void UpdateStatus::start(const std::string &version) {
   state = UpdateState::Checking;
   target = version;
   doneBytes = totalBytes = 0;
+  restarting = false;
 }
 
-void UpdateStatus::finish() {
-  state = UpdateState::Idle;
-  target.clear();
-  doneBytes = totalBytes = 0;
+int UpdateStatus::percent() const {
+  return totalBytes == 0 ? 0 : (int) ((uint64_t) doneBytes * 100 / totalBytes);
 }
 
-void UpdateStatus::fail(const std::string &error, uint32_t random) {
+void UpdateStatus::finish(const std::string &error, uint32_t random) {
   resultId = resultId == 0 ? random : resultId + 1;
   if (resultId == 0) resultId = 1;
   resultTarget = target;
   resultError = error;
-  finish();
+  state = UpdateState::Idle;
+  target.clear();
+  doneBytes = totalBytes = 0;
+  restarting = false;
 }
 
 std::string updateToJson(const UpdateStatus &s, const std::string &installed) {
@@ -57,15 +61,13 @@ std::string updateToJson(const UpdateStatus &s, const std::string &installed) {
     doc["target"] = s.target;
     doc["automatic"] = false;
   }
-  if (s.state == UpdateState::Downloading) {
-    doc["percent"] = s.totalBytes == 0 ? 0 : (int) ((uint64_t) s.doneBytes * 100 / s.totalBytes);
-  }
+  if (s.state == UpdateState::Downloading) doc["percent"] = s.percent();
   if (s.resultId != 0) {
     JsonObject result = doc["last_result"].to<JsonObject>();
     result["id"] = s.resultId;
     result["target"] = s.resultTarget;
-    result["result"] = "failed";
-    result["error"] = s.resultError;
+    result["result"] = s.resultError.empty() ? "installed" : "failed";
+    if (!s.resultError.empty()) result["error"] = s.resultError;
     result["automatic"] = false;
   }
   return serialize(doc);
@@ -91,6 +93,7 @@ ConfigError parseUpdateRequest(const std::string &json, const std::string &insta
 std::string updateToStorage(const UpdateStatus &s) {
   JsonDocument doc;
   if (s.inProgress()) doc["target"] = s.target;
+  if (s.restarting) doc["restarting"] = true;
   if (s.resultId != 0) {
     doc["result"]["id"] = s.resultId;
     doc["result"]["target"] = s.resultTarget;
@@ -99,8 +102,7 @@ std::string updateToStorage(const UpdateStatus &s) {
   return serialize(doc);
 }
 
-bool updateFromStorage(const std::string &json, uint32_t random, UpdateStatus &out,
-                       bool &interrupted) {
+bool updateFromStorage(const std::string &json, UpdateStatus &out) {
   JsonDocument doc;
   if (deserializeJson(doc, json)) return false;
   UpdateStatus s;
@@ -108,9 +110,23 @@ bool updateFromStorage(const std::string &json, uint32_t random, UpdateStatus &o
   s.resultTarget = doc["result"]["target"] | "";
   s.resultError = doc["result"]["error"] | "";
   s.target = doc["target"] | "";
-  interrupted = !s.target.empty();
-  if (interrupted) s.fail("interrupted", random);
+  s.restarting = doc["restarting"] | false;
   out = s;
+  return true;
+}
+
+bool resumeUpdate(UpdateStatus &s, const StartedImage &image, uint32_t random) {
+  if (image.onTrial) {
+    if (s.target.empty()) s.target = image.version;
+    s.state = UpdateState::Confirming;
+    return false;                               // the stored target tells the old version later
+  }
+  if (s.target.empty()) return false;
+  if (s.target == image.version) {
+    s.succeed(random);                          // confirmed, but reset before that was stored
+  } else {
+    s.fail(s.restarting && image.otherRejected ? "rolled_back" : "interrupted", random);
+  }
   return true;
 }
 

@@ -191,5 +191,6 @@ board.
 Pushing a tag such as `v0.1.0` makes GitHub Actions test and build the receiver firmware and upload
 it to the update server ([release.yml](.github/workflows/release.yml)). The version is shown in the
 top right corner of the display, `dev` for a build made by hand. The receiver checks the signed
-manifest on the server once after start and reports a newer version on the serial port. An update
-ordered over the REST API is downloaded into the free app slot and checked, but not started yet.
+manifest on the server once after start and reports a newer version on the serial port. An update is
+ordered over the REST API; a version that does not work is
+[replaced by the previous one](docs/provisioning.md#post-apiv1update) automatically.

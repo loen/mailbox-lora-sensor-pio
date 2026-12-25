@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
+#include <esp_ota_ops.h>
+#include <esp_timer.h>
 
 #include <string>
 
@@ -11,10 +13,16 @@
 #include "manifest.h"
 #include "network.h"
 #include "signature.h"
+#include "update_trial.h"
 
 using namespace mailbox;
 
 #define HTTP_TIMEOUT_MS 10000
+#define TRIAL_RESTART_MS (kTrialMaxMs + 60000)   // when loop() has not ended the trial by then
+
+// Overrides a weak function of the Arduino core, which would otherwise confirm every new version
+// before setup().
+extern "C" bool verifyRollbackLater() { return true; }
 
 namespace updater {
 
@@ -26,6 +34,8 @@ const char kServer[] = "https://d27wlyqu4roc1e.cloudfront.net/receiver/";
 TaskHandle_t task = NULL;
 SemaphoreHandle_t mutex = NULL;
 UpdateStatus current;               // guarded by `mutex`
+bool trial = false;
+esp_timer_handle_t trialTimer = NULL;
 
 struct Lock {
   Lock() { xSemaphoreTake(mutex, portMAX_DELAY); }
@@ -101,6 +111,23 @@ const char *update(const std::string &target) {
       });
 }
 
+esp_ota_img_states_t slotState(const esp_partition_t *slot) {
+  esp_ota_img_states_t state;
+  return slot != NULL && esp_ota_get_state_partition(slot, &state) == ESP_OK ? state
+                                                                             : ESP_OTA_IMG_UNDEFINED;
+}
+
+void fail(const char *error) {
+  UpdateStatus result;
+  {
+    Lock lock;
+    current.fail(error, esp_random());
+    result = current;
+  }
+  config_store::saveUpdate(updateToStorage(result));
+  Serial.printf("Update: failed, %s\n", error);
+}
+
 void updateTask(void *) {
   while (!network::wifiOk()) vTaskDelay(pdMS_TO_TICKS(500));
   checkForNewVersion();
@@ -108,17 +135,13 @@ void updateTask(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     const std::string target = status().target;
-    const char *error = update(target);
-    UpdateStatus result;
-    {
+    if (const char *error = update(target)) {
+      fail(error);
+    } else {
+      Serial.printf("Update: %s downloaded and checked\n", target.c_str());
       Lock lock;
-      if (error) current.fail(error, esp_random());
-      else current.finish();
-      result = current;
+      current.state = UpdateState::WaitingRestart;
     }
-    config_store::saveUpdate(updateToStorage(result));
-    if (error) Serial.printf("Update: failed, %s\n", error);
-    else Serial.printf("Update: %s downloaded and checked, not installed\n", target.c_str());
   }
 }
 
@@ -126,12 +149,30 @@ void updateTask(void *) {
 
 const char *installedVersion() { return FIRMWARE_VERSION; }
 
-void begin() {
+void init() {
   mutex = xSemaphoreCreateMutex();
-  bool interrupted = false;
-  if (updateFromStorage(config_store::loadUpdate(), esp_random(), current, interrupted) &&
-      interrupted) {
-    Serial.printf("Update: %s was interrupted\n", current.resultTarget.c_str());
+  trial = slotState(esp_ota_get_running_partition()) == ESP_OTA_IMG_PENDING_VERIFY;
+  if (!trial) return;
+  Serial.println("Update: this version is on trial");
+  esp_timer_create_args_t args = {};
+  args.callback = [](void *) { esp_restart(); };
+  args.name = "trial";
+  ESP_ERROR_CHECK(esp_timer_create(&args, &trialTimer));
+  ESP_ERROR_CHECK(esp_timer_start_once(trialTimer, (uint64_t) TRIAL_RESTART_MS * 1000));
+}
+
+bool onTrial() { return trial; }
+
+void begin() {
+  StartedImage image;
+  image.version = installedVersion();
+  image.onTrial = trial;
+  const esp_ota_img_states_t other = slotState(esp_ota_get_next_update_partition(NULL));
+  image.otherRejected = other == ESP_OTA_IMG_ABORTED || other == ESP_OTA_IMG_INVALID;
+  updateFromStorage(config_store::loadUpdate(), current);
+  if (resumeUpdate(current, image, esp_random())) {
+    Serial.printf("Update: %s %s\n", current.resultTarget.c_str(),
+                  current.resultError.empty() ? "installed" : current.resultError.c_str());
     config_store::saveUpdate(updateToStorage(current));
   }
   xTaskCreatePinnedToCore(updateTask, "update", 10240, NULL, 1, &task, 0);
@@ -153,6 +194,46 @@ bool start(const std::string &target) {
 UpdateStatus status() {
   Lock lock;
   return current;
+}
+
+bool restartPending() {
+  Lock lock;
+  return current.state == UpdateState::WaitingRestart;
+}
+
+bool startNewVersion() {
+  UpdateStatus restarting;
+  {
+    Lock lock;
+    current.restarting = true;
+    restarting = current;
+  }
+  config_store::saveUpdate(updateToStorage(restarting));   // first, so that it is known afterwards
+  const esp_err_t result = esp_ota_set_boot_partition(esp_ota_get_next_update_partition(NULL));
+  if (result != ESP_OK) {
+    fail(result == ESP_ERR_OTA_VALIDATE_FAILED ? "image_invalid" : "flash_failed");
+    return false;
+  }
+  Serial.printf("Update: starting %s\n", restarting.target.c_str());
+  return true;
+}
+
+void confirm() {
+  if (!trial) return;
+  if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) {
+    Serial.println("!! Update: confirming failed");   // the next restart goes back
+    return;
+  }
+  trial = false;
+  esp_timer_stop(trialTimer);
+  UpdateStatus result;
+  {
+    Lock lock;
+    current.succeed(esp_random());
+    result = current;
+  }
+  config_store::saveUpdate(updateToStorage(result));
+  Serial.printf("Update: %s installed\n", result.resultTarget.c_str());
 }
 
 }  // namespace updater

@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_mac.h>
+#include <esp_rom_crc.h>
 #include <esp_wifi.h>
 
 #include <type_traits>
@@ -105,22 +106,33 @@ namespace {
 
 static_assert(std::is_trivially_copyable<RestartState>::value, "copied byte by byte");
 
-constexpr uint32_t kMagic = 0x4D41494C;
-RTC_NOINIT_ATTR uint32_t savedMagic;           // random after power-on
-RTC_NOINIT_ATTR uint8_t savedState[sizeof(RestartState)];
+// An update may start a version in which RestartState looks different or is kept at another
+// address. Change the number whenever RestartState or MailState changes.
+constexpr uint32_t kLayout = 0x4D410002;
+
+struct SavedState {
+  uint32_t layout;
+  uint32_t checksum;
+  uint8_t state[sizeof(RestartState)];
+};
+RTC_NOINIT_ATTR SavedState saved;              // random after power-on
+
+uint32_t checksum() { return esp_rom_crc32_le(0, saved.state, sizeof(saved.state)); }
 
 }  // namespace
 
 void restartWith(const RestartState &state) {
-  memcpy(savedState, &state, sizeof(state));
-  savedMagic = kMagic;
+  memcpy(saved.state, &state, sizeof(state));
+  saved.checksum = checksum();
+  saved.layout = kLayout;
   Serial.flush();
   esp_restart();
 }
 
 bool takeRestartState(RestartState &out) {
-  const bool valid = esp_reset_reason() == ESP_RST_SW && savedMagic == kMagic;
-  savedMagic = 0;
-  if (valid) memcpy(&out, savedState, sizeof(out));
+  const bool valid = esp_reset_reason() == ESP_RST_SW && saved.layout == kLayout &&
+                     saved.checksum == checksum();
+  saved.layout = 0;
+  if (valid) memcpy(&out, saved.state, sizeof(out));
   return valid;
 }
