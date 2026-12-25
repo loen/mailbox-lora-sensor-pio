@@ -2,8 +2,10 @@
 #   git tag v0.1.0 && git push origin v0.1.0
 # A released version cannot be replaced; to correct one, release the next version.
 #
-# Needs the repository secrets AWS_ROLE_ARN and AWS_BUCKET. There are no stored AWS keys: the role
-# trusts only v* tags of this repository.
+# Needs these repository secrets:
+#   AWS_ROLE_ARN, AWS_BUCKET   where to upload; there are no stored AWS keys, the role trusts only
+#                              v* tags of this repository
+#   FIRMWARE_SIGNING_KEY       private key (PEM) belonging to keys/firmware_signing.pub.pem
 name: Release
 
 on:
@@ -15,7 +17,7 @@ permissions: {}
 concurrency: release   # one at a time, so an older manifest cannot overwrite a newer one
 
 jobs:
-  # Runs the tools and libraries from the internet, so it gets no access to AWS.
+  # Runs the tools and libraries from the internet, so it gets no access to AWS or the signing key.
   build:
     runs-on: ubuntu-latest
     permissions:
@@ -48,10 +50,9 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           mkdir release
-          cp .pio/build/receiver/firmware.bin release/
+          cp .pio/build/receiver/firmware.bin keys/firmware_signing.pub.pem release/
           size=$(wc -c < release/firmware.bin)
           sha256=$(sha256sum release/firmware.bin | cut -d ' ' -f 1)
-          # not signed yet, so no receiver may install it
           jq -n --arg version "$version" --argjson size "$size" --arg sha256 "$sha256" '{
             format: 1,
             latestVersion: $version,
@@ -75,6 +76,29 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: release
+
+      # ECDSA P-256 with SHA-256 over eight lines of text. Checking the result with the public key
+      # stops the release when the secret holds another key.
+      - name: Sign the manifest
+        env:
+          SIGNING_KEY: ${{ secrets.FIRMWARE_SIGNING_KEY }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          {
+            printf 'lora-smart-home-firmware\n1\nreceiver\n'
+            jq -r '.latestVersion, (.criticalBelow // ""), .file, .size, .sha256' manifest.json
+          } > "$RUNNER_TEMP/message"
+          openssl dgst -sha256 -sign "$key" -out "$RUNNER_TEMP/signature" "$RUNNER_TEMP/message"
+          openssl dgst -sha256 -verify firmware_signing.pub.pem \
+            -signature "$RUNNER_TEMP/signature" "$RUNNER_TEMP/message"
+          signature=$(openssl base64 -A -in "$RUNNER_TEMP/signature")
+          jq --arg signature "$signature" '. + {signature: $signature}' manifest.json \
+            > "$RUNNER_TEMP/manifest.json"
+          mv "$RUNNER_TEMP/manifest.json" manifest.json
+          cat manifest.json
 
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
